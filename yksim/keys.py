@@ -102,3 +102,86 @@ class KeyStore:
             return
         os.replace(old, new)
         log.info("Estado antigo migrado: %s -> %s", old, new)
+
+
+# ---- cópia para guardar fora do computador (exportar / importar) ------------------------------------------
+# A chave do simulador é só um arquivo; a cópia é o mesmo estado (PIN, slots, certificados, CA de teste), cifrado
+# com uma senha: scrypt (n=2**17, r=8, p=1) deriva a chave de 256 bits e AES-256-GCM cifra o JSON. O serial e o
+# formato vão em claro e entram como dados associados (trocar o serial estraga a cópia). Sem a senha, a cópia não
+# serve para nada. Continua sendo uma chave de LABORATÓRIO: nunca a ponha numa lista de confiança de produção.
+EXPORT_FORMAT = "yksim-export-1"
+_SCRYPT = {"n": 2**17, "r": 8, "p": 1}
+
+
+def _derive(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+
+    return Scrypt(salt=salt, length=32, n=n, r=r, p=p).derive(password.encode("utf-8"))
+
+
+def _aad(serial: int) -> bytes:
+    return f"{EXPORT_FORMAT}:{serial}".encode()
+
+
+def export_key(store: "KeyStore", serial: int, out: str, password: str) -> None:
+    """Grava em `out` a cópia cifrada da chave `serial` (0600; nunca sobrescreve)."""
+    import base64
+    import json
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if not store.exists(serial):
+        raise FileNotFoundError(f"não há chave com o serial {serial} em {store.dir}")
+    if len(password) < 12:
+        raise ValueError("a senha da cópia precisa de pelo menos 12 caracteres")
+    with open(store.path(serial), "rb") as f:
+        plain = f.read()
+    salt, nonce = os.urandom(16), os.urandom(12)
+    key = _derive(password, salt, **_SCRYPT)
+    ct = AESGCM(key).encrypt(nonce, plain, _aad(serial))
+    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+    doc = {"format": EXPORT_FORMAT, "serial": serial, "kdf": {"name": "scrypt", **_SCRYPT, "salt": b64(salt)},
+           "cipher": "AES-256-GCM", "nonce": b64(nonce), "data": b64(ct)}
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)   # O_EXCL: never overwrite a file
+    with os.fdopen(fd, "w") as f:
+        json.dump(doc, f, indent=1)
+    log.info("Cópia cifrada da chave %d gravada em %s", serial, out)
+
+
+def import_key(store: "KeyStore", src: str, password: str, replace: bool = False) -> int:
+    """Lê a cópia cifrada `src`, confere e grava a chave no diretório; devolve o serial."""
+    import base64
+    import json
+
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    with open(src) as f:
+        doc = json.load(f)
+    if doc.get("format") != EXPORT_FORMAT or doc.get("cipher") != "AES-256-GCM":
+        raise ValueError(f"{src} não é uma cópia do yksim ({EXPORT_FORMAT})")
+    serial = int(doc["serial"])
+    if not SERIAL_MIN <= serial <= SERIAL_MAX:
+        raise ValueError("serial fora da faixa de 8 dígitos")
+    kdf = doc["kdf"]
+    if kdf.get("name") != "scrypt" or not (2**14 <= int(kdf["n"]) <= 2**20) or int(kdf["r"]) > 16 or int(kdf["p"]) > 4:
+        raise ValueError("parâmetros de derivação inesperados")
+    key = _derive(password, base64.b64decode(kdf["salt"]), int(kdf["n"]), int(kdf["r"]), int(kdf["p"]))
+    try:
+        plain = AESGCM(key).decrypt(base64.b64decode(doc["nonce"]), base64.b64decode(doc["data"]), _aad(serial))
+    except InvalidTag:
+        raise ValueError("senha errada ou cópia alterada") from None
+    state = json.loads(plain)
+    if int(state.get("serial", -1)) != serial:
+        raise ValueError("a cópia está inconsistente (serial)")
+    if store.exists(serial) and not replace:
+        raise FileExistsError(f"já existe a chave {serial} neste computador (use --replace para trocar)")
+    os.makedirs(store.dir, mode=0o700, exist_ok=True)
+    fd, tmp = __import__("tempfile").mkstemp(dir=store.dir, prefix=".yksim-")
+    with os.fdopen(fd, "wb") as f:
+        f.write(plain)
+    os.chmod(tmp, 0o600)
+    DeviceState.load(tmp)               # it must load as a key before it takes the place of one
+    os.replace(tmp, store.path(serial))
+    log.info("Chave %d importada de %s", serial, src)
+    return serial

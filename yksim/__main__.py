@@ -13,6 +13,36 @@ from .state import DeviceState
 from . import vpcd
 
 
+def _password(confirm: bool) -> str:
+    import getpass
+
+    pw = getpass.getpass("Senha da cópia: ")
+    if confirm and getpass.getpass("A mesma senha de novo: ") != pw:
+        raise SystemExit("as senhas não conferem: nada foi gravado")
+    return pw
+
+
+def _copy(ap, args, store) -> int:
+    """--export / --import: a cópia cifrada da chave para guardar fora do computador."""
+    from .keys import export_key, import_key
+
+    try:
+        if args.export:
+            serial = args.serial or store.last_used()
+            if serial is None:
+                ap.error("não há chave para exportar")
+            export_key(store, serial, args.export, _password(confirm=True))
+            print(f"Cópia cifrada da chave {serial} gravada em {args.export}.")
+            print("Guarde a cópia e a senha em lugares diferentes. É uma chave de laboratório: nunca de produção.")
+        else:
+            serial = import_key(store, args.import_, _password(confirm=False), replace=args.replace)
+            print(f"Chave {serial} restaurada em {store.path(serial)}.")
+    except (ValueError, FileExistsError, FileNotFoundError, OSError) as e:
+        print(f"yksim: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="yksim",
@@ -32,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
         help="como responder quando uma chave exige toque",
     )
     ap.add_argument("--export-ca", metavar="ARQ", help="grava a CA de atestação de teste (PEM) e sai")
+    ap.add_argument("--export", metavar="ARQ",
+                    help="grava uma cópia CIFRADA (senha) da chave --serial (ou da última usada) e sai")
+    ap.add_argument("--import", dest="import_", metavar="ARQ", help="restaura a chave de uma cópia cifrada e sai")
+    ap.add_argument("--replace", action="store_true", help="com --import: troca a chave de mesmo serial")
     ap.add_argument("-v", "--verbose", action="count", default=0)
     args = ap.parse_args(argv)
 
@@ -53,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
             state = DeviceState(serial=args.serial) if args.serial else DeviceState()
     else:
         store = KeyStore(args.dir)
+        if args.export or args.import_:
+            return _copy(ap, args, store)
         if args.list:
             last = store.last_used()
             for k in store.serials():

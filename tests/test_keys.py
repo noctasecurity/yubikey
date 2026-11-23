@@ -136,3 +136,62 @@ def test_controller_run_setup(tmp_path, monkeypatch):
     monkeypatch.setattr(Controller, "_sudo_ok", staticmethod(lambda: False))
     assert ctrl.run_setup(script) is None
     assert "sudo pede senha" in ctrl.snapshot()["log"][-1]["msg"]
+
+
+# ---- the encrypted copy (export / import) ----
+
+def test_export_and_import_bring_back_the_same_key(tmp_path):
+    import json
+
+    from yksim.keys import KeyStore, export_key, import_key
+
+    a = KeyStore(str(tmp_path / "a"))
+    serial = a.create()
+    out = str(tmp_path / "copia.yksim")
+    export_key(a, serial, out, "uma senha bem longa")
+    raw = open(out).read()
+    assert "pin" not in raw and "attest_ca_key_pem" not in raw          # nothing of the key in clear
+    assert oct(os.stat(out).st_mode & 0o777) == "0o600"
+    b = KeyStore(str(tmp_path / "b"))
+    assert import_key(b, out, "uma senha bem longa") == serial
+    assert json.load(open(b.path(serial))) == json.load(open(a.path(serial)))
+
+
+def test_a_wrong_password_or_a_changed_copy_restores_nothing(tmp_path):
+    import json
+
+    import pytest
+
+    from yksim.keys import KeyStore, export_key, import_key
+
+    a = KeyStore(str(tmp_path / "a"))
+    serial = a.create()
+    out = str(tmp_path / "copia.yksim")
+    export_key(a, serial, out, "uma senha bem longa")
+    b = KeyStore(str(tmp_path / "b"))
+    with pytest.raises(ValueError, match="senha errada"):
+        import_key(b, out, "outra senha qualquer")
+    doc = json.load(open(out))
+    doc["serial"] = 10000000 if serial != 10000000 else 10000001       # the serial is bound to the ciphertext
+    json.dump(doc, open(out, "w"))
+    with pytest.raises(ValueError, match="senha errada ou cópia alterada"):
+        import_key(b, out, "uma senha bem longa")
+    assert b.serials() == []
+
+
+def test_export_never_overwrites_and_import_never_replaces_unasked(tmp_path):
+    import pytest
+
+    from yksim.keys import KeyStore, export_key, import_key
+
+    a = KeyStore(str(tmp_path / "a"))
+    serial = a.create()
+    out = str(tmp_path / "copia.yksim")
+    export_key(a, serial, out, "uma senha bem longa")
+    with pytest.raises(FileExistsError):
+        export_key(a, serial, out, "uma senha bem longa")
+    with pytest.raises(ValueError, match="12 caracteres"):
+        export_key(a, serial, str(tmp_path / "outra"), "curta")
+    with pytest.raises(FileExistsError):
+        import_key(a, out, "uma senha bem longa")
+    assert import_key(a, out, "uma senha bem longa", replace=True) == serial

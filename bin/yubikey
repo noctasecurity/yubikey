@@ -9,6 +9,8 @@
 #   yubikey --off        abre com a chave desligada
 #   yubikey --serial N   abre a chave N (8 dígitos; cria se não existir). Sem ele: a última usada
 #   yubikey --stop       fecha o simulador
+#   yubikey --export ARQ [--serial N]   grava uma cópia CIFRADA da chave (pede a senha duas vezes)
+#   yubikey --import ARQ [--replace]    restaura a chave da cópia (com o simulador fechado)
 
 DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 PY="$DIR/.venv/bin/python"
@@ -30,10 +32,11 @@ open_url() {
 
 MODULE=yksim.qt
 FG=0
+COPY=0
 ARGS=()
 for a in "$@"; do
   case "$a" in
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --stop)
       pkill -f -- "$PATTERN" && echo "Simulador fechado." || echo "Simulador não estava aberto."
       exit 0 ;;
@@ -41,9 +44,18 @@ for a in "$@"; do
     --tk) MODULE=yksim.gui ;;
     --web) MODULE=yksim.web ;;
     --fg) FG=1 ;;
+    --export|--import) MODULE=yksim; COPY=1; ARGS+=("$a") ;;
     *) ARGS+=("$a") ;;
   esac
 done
+
+if [ "$COPY" = 1 ]; then          # the copy runs in the terminal (the password is typed there), the window may stay
+  cd "$DIR" || exit 1
+  if running && printf '%s\n' "${ARGS[@]}" | grep -qx -- --import; then
+    echo "Feche o simulador antes de importar (yubikey --stop)." >&2; exit 1
+  fi
+  exec "$PY" -m yksim "${ARGS[@]}"
+fi
 
 if running; then
   if pgrep -f -- "-m yksim\.web" >/dev/null; then

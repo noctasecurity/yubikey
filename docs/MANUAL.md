@@ -328,6 +328,8 @@ Modo terminal (`python -m yksim`):
 | `--state ARQ` | usa um arquivo avulso, fora do diretório de chaves |
 | `--touch auto\|deny\|prompt` | como responder aos pedidos de toque |
 | `--export-ca ARQ` | grava a CA de atestação de teste e sai |
+| `--export ARQ` | grava uma cópia **cifrada** da chave (`--serial`, ou a última usada): a senha é pedida duas vezes, com no mínimo 12 caracteres; scrypt + AES-256-GCM; arquivo `0600`, nunca sobrescreve |
+| `--import ARQ` | restaura a chave da cópia cifrada (com o simulador fechado); `--replace` troca uma chave de mesmo serial |
 | `-v` / `-vv` | log; `-vv` mostra cada APDU e os comandos do vpcd |
 
 A janela e o modo terminal usam os mesmos arquivos de chave: não rode os dois ao mesmo tempo.
@@ -396,3 +398,18 @@ amarelo dessas chaves, e o símbolo do yksim são os anéis do toque gravados no
 YubiKey é marca registrada da Yubico AB. O yksim é um projeto independente, sem vínculo com a Yubico e sem endosso
 dela. Use só para desenvolvimento e testes: as chaves simuladas ficam em arquivos comuns no disco e a CA de atestação
 é de teste, então nada disso tem a proteção de hardware de uma YubiKey de verdade.
+
+## Cópia da chave para guardar fora do computador
+
+Cada chave virtual é um arquivo `~/.local/share/yksim/<serial>.json`, sem cifra, protegido só pela permissão `0600`.
+Para reconstruir a chave noutro computador (um roubo, uma reinstalação), grave uma cópia cifrada e guarde-a num cofre:
+
+```sh
+yubikey --export ~/yksim-<serial>.copia          # pede a senha duas vezes
+yubikey --import /caminho/yksim-<serial>.copia   # no computador novo, com o simulador fechado
+```
+
+A cópia leva o estado inteiro: PIN, PUK, chave de gerenciamento, os slots com as chaves privadas, os certificados e a
+CA de atestação de teste. Quem tiver a cópia **e** a senha tem a chave, então guarde as duas em lugares diferentes.
+Continua sendo uma chave de laboratório: o simulador não tem o chip que impede a cópia, e por isso ela nunca entra numa
+lista de confiança de produção. Para produção, a reserva é uma segunda chave física.
