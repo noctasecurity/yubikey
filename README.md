@@ -41,6 +41,8 @@ yubikey --web        # interface no navegador (http://localhost:8765)
 yubikey --terminal   # sem interface
 yubikey --serial N   # abre a chave N (cria se não existir)
 yubikey --stop       # fecha o simulador
+yubikey --auto       # SEM janela, em segundo plano, aprovando todo toque sozinho (testes automáticos)
+yubikey --auto-servico ligar|desligar   # o --auto como serviço do usuário (systemd), a cada login
 
 .venv/bin/ykman list # confere que a chave virtual aparece
 ```
